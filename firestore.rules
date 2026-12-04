@@ -1,0 +1,24 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /customers/{customerId} {
+      // Only the owner account (ENBASE staff) may read, update, or delete
+      // any customer record.
+      allow read, update, delete: if request.auth != null && request.auth.uid == '4ulx3NsOOmUfwCZewreQV2T1leQ2';
+
+      // The owner can always create a customer doc. Unauthenticated writes
+      // are allowed only for the in-shop self-registration kiosk, and only
+      // with this exact restricted field set.
+      allow create: if (request.auth != null && request.auth.uid == '4ulx3NsOOmUfwCZewreQV2T1leQ2')
+        || (request.resource.data.keys().hasOnly(['name','nameKana','phone','birthday','gender','email','memo','selfRegistered','createdAt'])
+            && request.resource.data.selfRegistered == true
+            && request.resource.data.name is string
+            && request.resource.data.name.size() > 0
+            && request.resource.data.name.size() < 100);
+
+      match /visits/{visitId} {
+        allow read, write: if request.auth != null && request.auth.uid == '4ulx3NsOOmUfwCZewreQV2T1leQ2';
+      }
+    }
+  }
+}
