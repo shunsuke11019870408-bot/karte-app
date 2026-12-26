@@ -10,6 +10,7 @@
 (npm の @expo-google-fonts/noto-sans-jp に入っている)
 """
 import json, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -32,7 +33,7 @@ def probe(p):
     return json.loads(r.stdout)
 
 
-def caption(path, items, dim=0, logo=None):
+def caption(path, items, dim=0, logo=None, scrim=None):
     """items: (文字, サイズ, y, 書体, 色)。範囲からはみ出したら止める。"""
     img = Image.new("RGBA", (W, H))
     d = ImageDraw.Draw(img)
@@ -51,6 +52,13 @@ def caption(path, items, dim=0, logo=None):
     # 明るい映像の上でも読めるよう、柔らかい影を敷く
     a = img.getchannel("A")
     out = Image.new("RGBA", (W, H), (0, 0, 0, dim))
+    if scrim:  # (開始y, 終了y, 上の濃さ, 下の濃さ) 上から下へ滑らかに暗くする
+        y0, y1, top, low = scrim
+        ramp = Image.new("L", (1, H))
+        for y in range(H):
+            k = min(max((y - y0) / (y1 - y0), 0), 1)
+            ramp.putpixel((0, y), round(top + (low - top) * k * k * (3 - 2 * k)))
+        out.putalpha(ramp.resize((W, H)))
     for blur, power in ((28, .75), (6, .6)):
         sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         sh.putalpha(a.filter(ImageFilter.GaussianBlur(blur)).point(lambda v: int(v * power)))
@@ -63,15 +71,18 @@ def captions(tmp, text):
     """(PNG, 開始, 終了, フェードイン, フェードアウト)"""
     c = [tmp / f"c{i}.png" for i in range(6)]
     up, dim = (360, 0) if text else (0, 130)  # 文字だけの版は画面中央に寄せる
-    caption(c[0], [("神戸・徳井に、", 84, 1180 - up, BOLD, WHITE), ("床屋とコーヒー。", 84, 1300 - up, BOLD, WHITE)])
-    caption(c[1], [("男性専門の理容室。", 84, 1240 - up if text else 1300, BOLD, WHITE)])
-    caption(c[2], [("自家焙煎コーヒーを、", 76, 1060 - up // 2, BOLD, WHITE), ("完全セルフで。", 76, 1170 - up // 2, BOLD, WHITE)])
+    low = None if text else (850, 1300, 0, 135)
+    sign = None if text else (480, 720, 40, 165)  # アクセス画面は上の看板を暗くしすぎない
+    caption(c[0], [("神戸・徳井に、", 84, 1180 - up, BOLD, WHITE), ("床屋とコーヒー。", 84, 1300 - up, BOLD, WHITE)], scrim=low)
+    caption(c[1], [("男性専門の理容室。", 84, 1240 - up if text else 1300, BOLD, WHITE)], scrim=low)
+    caption(c[2], [("自家焙煎コーヒーを、", 76, 1060 - up // 2, BOLD, WHITE), ("完全セルフで。", 76, 1170 - up // 2, BOLD, WHITE)],
+            scrim=None if text else (700, 1100, 0, 135))
     caption(c[3], [("コーヒーだけでも、どうぞ。", 58, 1330 - up // 2, BOLD, WARM)])
     caption(c[4], [
         ("神戸市灘区徳井町4丁目1-15", 56, 700, BOLD, WHITE),
         ("阪神 石屋川駅から徒歩約8分", 50, 880, MED, WHITE),
         ("JR 六甲道駅から徒歩約10分", 50, 980, MED, WHITE),
-        ("阪神 新在家駅から徒歩約10分", 50, 1080, MED, WHITE)], dim=dim)
+        ("阪神 新在家駅から徒歩約10分", 50, 1080, MED, WHITE)], scrim=sign)
     caption(c[5], [
         ("1/25(月) OPEN", 104, 820, BOLD, WARM),
         ("理容のご予約受付中", 62, 1060, BOLD, WHITE),
@@ -111,11 +122,24 @@ def segment(shot, name, out, draft, plain=None):
         vf = f"{fit},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{tag}"
         return run("-loop", 1, "-framerate", FPS, "-i", src, *silence, "-map", "0:v", "-map", "1:a", "-vf", vf, *enc)
 
-    info = probe(src)
-    if shot["start"] + shot["len"] > float(info["format"]["duration"]) + .05:
+    info, used = probe(src), shot.get("src_len", shot["len"])
+    if shot.get("still"):  # start の1コマを、ごくゆっくり寄りながら見せる
+        png = out.with_suffix(".png")
+        run("-ss", shot["start"], "-i", src, "-frames:v", 1, "-vf", f"{fit},scale={W*3}:-2:flags=lanczos", png)
+        vf = f"zoompan=z='1+0.04*on/{n}':x='iw-iw/zoom':y=0:d={n}:s={W}x{H}:fps={FPS},format=yuv420p,{tag}"
+        return run("-i", png, *silence, "-map", "0:v", "-map", "1:a", "-vf", vf, *enc)
+    if shot["start"] + used > float(info["format"]["duration"]) + .05:
         sys.exit(f"{shot['file']} は指定した秒数より短いです")
     v = next(s for s in info["streams"] if s["codec_type"] == "video")
-    vf = f"fps={FPS},{fit}"
+    vf = f"trim=duration={used},setpts=PTS-STARTPTS,"
+    if shot.get("settle"):  # だんだん遅くなり、len の 85% で止まる
+        vf += f"setpts='{shot['len']*.85}*(1-pow(1-min(T,{used}-0.001)/{used},0.6))/TB',"
+    elif used < shot["len"]:
+        vf += f"setpts=PTS*{shot['len']/used},"
+    vf += fit
+    if used < shot["len"]:  # 引き伸ばした分は中間のコマを補う
+        vf += f",minterpolate=fps={FPS}:mi_mode=mci:mc_mode=aobmc:vsbmc=1:scd=none"
+    vf += f",fps={FPS},tpad=stop_mode=clone:stop_duration=1"
     if v.get("color_transfer") in ("arib-std-b67", "smpte2084"):  # iPhone の HDR を通常の色に変換
         vf += (",zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
                "zscale=t=bt709:m=bt709:r=tv")
@@ -134,7 +158,7 @@ def main():
     while out.exists():
         out, i = HERE / f"{base}_{i}.mp4", i + 1
     with tempfile.TemporaryDirectory() as t:
-        tmp, segs = Path(t), []
+        tmp, segs, jobs = Path(t), [], []
         # 文字だけの版の背景色（炭・木・コンクリート）
         plains = [(38, 34, 31), (78, 57, 41), (84, 60, 40), (84, 82, 78), (38, 34, 31)] if text else [None] * 5
         for s, plain in zip(sections, plains):
@@ -142,7 +166,9 @@ def main():
                 sys.exit(f"len の合計が区間の長さと違います: {s['name']}")
             for shot in s["shots"]:
                 segs.append(tmp / f"s{len(segs)}.mov")
-                segment(shot, s["name"], segs[-1], draft, plain)
+                jobs.append((shot, s["name"], segs[-1], draft, plain))
+        with ThreadPoolExecutor(4) as ex:
+            list(ex.map(lambda j: segment(*j), jobs))
         total = sum(s["len"] for s in sections)
         (tmp / "list.txt").write_text("".join(f"file '{p}'\n" for p in segs))
         args, fc, last = ["-f", "concat", "-safe", 0, "-i", tmp / "list.txt"], [], "0:v"

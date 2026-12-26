@@ -1,3 +1,5 @@
 fonts/
 素材/*
 !素材/.gitkeep
+ENBASE_reel.mp4
+ENBASE_reel_[0-9]*.mp4
