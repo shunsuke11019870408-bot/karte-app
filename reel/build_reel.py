@@ -3,6 +3,7 @@
 
   python3 build_reel.py            shots.json の素材で ENBASE_reel.mp4 を作る
   python3 build_reel.py --draft    素材が無い区間を無地にして仮編集版を作る
+  python3 build_reel.py --text     映像を使わず、文字とロゴだけの版を作る
 
 元の素材は読むだけ。同名の出力があれば _2, _3 ... を付けて保存する。
 必要なもの: ffmpeg, Pillow, fonts/ に NotoSansJP_700Bold.ttf と NotoSansJP_500Medium.ttf
@@ -58,32 +59,37 @@ def caption(path, items, dim=0, logo=None):
     out.save(path)
 
 
-def captions(tmp):
+def captions(tmp, text):
     """(PNG, 開始, 終了, フェードイン, フェードアウト)"""
     c = [tmp / f"c{i}.png" for i in range(6)]
-    caption(c[0], [("神戸・徳井に、", 84, 1180, BOLD, WHITE), ("床屋とコーヒー。", 84, 1300, BOLD, WHITE)])
-    caption(c[1], [("男性専門の理容室。", 84, 1300, BOLD, WHITE)])
-    caption(c[2], [("自家焙煎コーヒーを、", 76, 1060, BOLD, WHITE), ("完全セルフで。", 76, 1170, BOLD, WHITE)])
-    caption(c[3], [("コーヒーだけでも、どうぞ。", 58, 1330, BOLD, WARM)])
+    up, dim = (360, 0) if text else (0, 130)  # 文字だけの版は画面中央に寄せる
+    caption(c[0], [("神戸・徳井に、", 84, 1180 - up, BOLD, WHITE), ("床屋とコーヒー。", 84, 1300 - up, BOLD, WHITE)])
+    caption(c[1], [("男性専門の理容室。", 84, 1240 - up if text else 1300, BOLD, WHITE)])
+    caption(c[2], [("自家焙煎コーヒーを、", 76, 1060 - up // 2, BOLD, WHITE), ("完全セルフで。", 76, 1170 - up // 2, BOLD, WHITE)])
+    caption(c[3], [("コーヒーだけでも、どうぞ。", 58, 1330 - up // 2, BOLD, WARM)])
     caption(c[4], [
         ("神戸市灘区徳井町4丁目1-15", 56, 700, BOLD, WHITE),
         ("阪神 石屋川駅から徒歩約8分", 50, 880, MED, WHITE),
         ("JR 六甲道駅から徒歩約10分", 50, 980, MED, WHITE),
-        ("阪神 新在家駅から徒歩約10分", 50, 1080, MED, WHITE)], dim=130)
+        ("阪神 新在家駅から徒歩約10分", 50, 1080, MED, WHITE)], dim=dim)
     caption(c[5], [
         ("1/25(月) OPEN", 104, 820, BOLD, WARM),
         ("理容のご予約受付中", 62, 1060, BOLD, WHITE),
-        ("LINE・InstagramのDMから", 54, 1165, MED, WHITE)], dim=130,
+        ("LINE・InstagramのDMから", 54, 1165, MED, WHITE)], dim=dim,
         logo=(HERE.parent / "logo-kiosk.png", 740, 520))
     return [(c[0], 0, 3, 0, .2), (c[1], 3, 7, .3, .3), (c[2], 7, 12, .3, .3),
             (c[3], 9.2, 12, .4, .3), (c[4], 12, 18, .3, .3), (c[5], 18, 22, .3, 0)]
 
 
-def segment(shot, name, out, draft):
+def segment(shot, name, out, draft, plain=None):
     n = round(shot["len"] * FPS)
     enc = ["-frames:v", n, "-r", FPS, "-c:v", "libx264", "-crf", 12, "-preset", "fast", "-pix_fmt", "yuv420p",
            "-c:a", "pcm_s16le", "-ar", 48000, "-ac", 2, "-t", shot["len"], out]
     silence = ["-f", "lavfi", "-t", shot["len"], "-i", "anullsrc=r=48000:cl=stereo"]
+    if plain:
+        png = out.with_suffix(".png")
+        Image.new("RGB", (W, H), plain).save(png)
+        return run("-loop", 1, "-framerate", FPS, "-i", png, *silence, "-map", "0:v", "-map", "1:a", *enc)
     if not shot["file"]:
         if not draft:
             sys.exit(f"素材が未指定です: {name}（仮編集版は --draft）")
@@ -121,24 +127,26 @@ def segment(shot, name, out, draft):
 
 
 def main():
-    draft = "--draft" in sys.argv
+    draft, text = "--draft" in sys.argv, "--text" in sys.argv
     sections = json.loads((HERE / "shots.json").read_text())["sections"]
-    base = "ENBASE_reel_draft" if draft else "ENBASE_reel"
+    base = "ENBASE_reel_text" if text else "ENBASE_reel_draft" if draft else "ENBASE_reel"
     out, i = HERE / f"{base}.mp4", 2
     while out.exists():
         out, i = HERE / f"{base}_{i}.mp4", i + 1
     with tempfile.TemporaryDirectory() as t:
         tmp, segs = Path(t), []
-        for s in sections:
+        # 文字だけの版の背景色（炭・木・コンクリート）
+        plains = [(38, 34, 31), (78, 57, 41), (84, 60, 40), (84, 82, 78), (38, 34, 31)] if text else [None] * 5
+        for s, plain in zip(sections, plains):
             if abs(sum(x["len"] for x in s["shots"]) - s["len"]) > .01:
                 sys.exit(f"len の合計が区間の長さと違います: {s['name']}")
             for shot in s["shots"]:
                 segs.append(tmp / f"s{len(segs)}.mov")
-                segment(shot, s["name"], segs[-1], draft)
+                segment(shot, s["name"], segs[-1], draft, plain)
         total = sum(s["len"] for s in sections)
         (tmp / "list.txt").write_text("".join(f"file '{p}'\n" for p in segs))
         args, fc, last = ["-f", "concat", "-safe", 0, "-i", tmp / "list.txt"], [], "0:v"
-        for k, (png, a, b, fi, fo) in enumerate(captions(tmp), 1):
+        for k, (png, a, b, fi, fo) in enumerate(captions(tmp, text), 1):
             args += ["-loop", 1, "-framerate", FPS, "-t", total, "-i", png]
             fades = "".join([f",fade=in:st={a}:d={fi}:alpha=1" if fi else "",
                              f",fade=out:st={b-fo}:d={fo}:alpha=1" if fo else ""])
@@ -146,7 +154,7 @@ def main():
             fc.append(f"[{last}][t{k}]overlay=enable='gte(t,{a})*lt(t,{b})'[v{k}]")
             last = f"v{k}"
         run(*args, "-filter_complex", ";".join(fc), "-map", f"[{last}]", "-map", "0:a", "-t", total, "-r", FPS,
-            "-c:v", "libx264", "-profile:v", "high", "-crf", 17, "-preset", "slow", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-profile:v", "high", "-crf", 17, "-preset", "medium", "-pix_fmt", "yuv420p",
             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out)
     print(out)
