@@ -1,0 +1,10 @@
+{
+  "_使い方": "file に 素材/ 内のファイル名、start に使い始めの秒数、len に使う秒数を入れる。focus_x/focus_y は縦長に切り抜く位置（0=左/上, 0.5=中央, 1=右/下）。zoom は拡大率（画面録画の操作ボタンを画角外に出すとき 1.1 など）。sound は true のときだけ元の音を残す。同じ区間に複数カットを並べてもよいが、len の合計は区間の長さに合わせる。",
+  "sections": [
+    {"name": "店の外観と看板", "len": 3, "shots": [{"file": "", "start": 0, "len": 3, "focus_x": 0.5, "focus_y": 0.5, "zoom": 1, "sound": false}]},
+    {"name": "バーバーチェアと理容スペース", "len": 4, "shots": [{"file": "", "start": 0, "len": 4, "focus_x": 0.5, "focus_y": 0.5, "zoom": 1, "sound": false}]},
+    {"name": "コーヒーの抽出・マシン・カウンター", "len": 5, "shots": [{"file": "", "start": 0, "len": 5, "focus_x": 0.5, "focus_y": 0.5, "zoom": 1, "sound": false}]},
+    {"name": "店の外観（アクセスの背景）", "len": 6, "shots": [{"file": "", "start": 0, "len": 6, "focus_x": 0.5, "focus_y": 0.5, "zoom": 1, "sound": false}]},
+    {"name": "店内または看板（告知の背景）", "len": 4, "shots": [{"file": "", "start": 0, "len": 4, "focus_x": 0.5, "focus_y": 0.5, "zoom": 1, "sound": false}]}
+  ]
+}
